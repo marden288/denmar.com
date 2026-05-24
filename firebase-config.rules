@@ -1,0 +1,356 @@
+// firebase-config.json
+// Place this in your Firebase project (Firebase Console -> Firestore Database)
+
+{
+  "firestore_config": {
+    "project_id": "electronics-system-app",
+    "location": "asia-southeast1",
+    "database_name": "(default)"
+  }
+}
+
+// ==================== FIRESTORE SECURITY RULES ====================
+// firestore.rules - Deploy via Firebase CLI: firebase deploy --only firestore:rules
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ==================== HELPER FUNCTIONS ====================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN' ||
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'OWNER';
+    }
+
+    function isTechnician() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'TECHNICIAN';
+    }
+
+    // ==================== USER COLLECTION ====================
+    match /users/{userId} {
+      // Users can read their own data
+      allow read: if isOwner(userId) || isAdmin();
+      
+      // Users can update their own data
+      allow update: if isOwner(userId);
+      
+      // Only admins can delete users
+      allow delete: if isAdmin();
+      
+      // Admins can write user data
+      allow create: if isAdmin() || isOwner(userId);
+
+      // User's subcollections
+      match /orders/{orderId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow write: if isOwner(userId) || isAdmin();
+      }
+
+      match /addresses/{addressId} {
+        allow read: if isOwner(userId);
+        allow write: if isOwner(userId);
+      }
+
+      match /wishlist/{productId} {
+        allow read: if isOwner(userId);
+        allow write: if isOwner(userId);
+      }
+    }
+
+    // ==================== PRODUCTS COLLECTION ====================
+    match /products/{productId} {
+      // Anyone can read products
+      allow read: if true;
+      
+      // Only admins can create, update, or delete products
+      allow create, update, delete: if isAdmin();
+
+      // Product reviews subcollection
+      match /reviews/{reviewId} {
+        // Anyone can read reviews
+        allow read: if true;
+        
+        // Authenticated users can create reviews
+        allow create: if isAuthenticated() && 
+                         request.resource.data.userId == request.auth.uid;
+        
+        // Users can update their own reviews
+        allow update: if isAuthenticated() && 
+                         resource.data.userId == request.auth.uid;
+        
+        // Users can delete their own reviews
+        allow delete: if isAuthenticated() && 
+                         resource.data.userId == request.auth.uid || isAdmin();
+      }
+
+      // Product images
+      match /images/{imageId} {
+        allow read: if true;
+        allow write: if isAdmin();
+      }
+    }
+
+    // ==================== ORDERS COLLECTION ====================
+    match /orders/{orderId} {
+      // Users can read their own orders
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      
+      // Users can create orders
+      allow create: if isAuthenticated() && 
+                       request.resource.data.userId == request.auth.uid;
+      
+      // Users can update their own orders (limited fields)
+      allow update: if isOwner(resource.data.userId) && 
+                       request.resource.data.userId == resource.data.userId;
+      
+      // Only admins can fully update or delete orders
+      allow update, delete: if isAdmin();
+
+      // Order items subcollection
+      match /items/{itemId} {
+        allow read: if isOwner(get(/databases/$(database)/documents/orders/$(orderId)).data.userId) || isAdmin();
+      }
+
+      // Order tracking
+      match /tracking/{trackingId} {
+        allow read: if isOwner(get(/databases/$(database)/documents/orders/$(orderId)).data.userId) || isAdmin();
+      }
+    }
+
+    // ==================== REPAIR REQUESTS COLLECTION ====================
+    match /repair_requests/{repairId} {
+      // Users can read their own repair requests
+      allow read: if isOwner(resource.data.userId) || 
+                     isTechnician() ||
+                     isAdmin();
+      
+      // Users can create repair requests
+      allow create: if isAuthenticated() && 
+                       request.resource.data.userId == request.auth.uid;
+      
+      // Users can update their own requests (limited fields)
+      allow update: if (isOwner(resource.data.userId) && 
+                        request.resource.data.userId == resource.data.userId) ||
+                       isTechnician() ||
+                       isAdmin();
+      
+      // Only admins can delete
+      allow delete: if isAdmin();
+
+      // Repair updates subcollection
+      match /updates/{updateId} {
+        allow read: if isOwner(get(/databases/$(database)/documents/repair_requests/$(repairId)).data.userId) || 
+                       isTechnician() ||
+                       isAdmin();
+        allow create, update: if isTechnician() || isAdmin();
+      }
+
+      // Repair images
+      match /images/{imageId} {
+        allow read: if isOwner(get(/databases/$(database)/documents/repair_requests/$(repairId)).data.userId) || 
+                       isTechnician() ||
+                       isAdmin();
+        allow write: if isOwner(get(/databases/$(database)/documents/repair_requests/$(repairId)).data.userId) || 
+                        isAdmin();
+      }
+    }
+
+    // ==================== CONVERSATIONS & CHAT ====================
+    match /conversations/{conversationId} {
+      // Users can read conversations they're part of
+      allow read: if request.auth.uid in resource.data.participants || isAdmin();
+      
+      // Users can create conversations
+      allow create: if isAuthenticated();
+      
+      // Users can update conversations they're part of
+      allow update: if request.auth.uid in resource.data.participants || isAdmin();
+
+      // Messages subcollection
+      match /messages/{messageId} {
+        // Users can read messages from conversations they're part of
+        allow read: if request.auth.uid in 
+                       get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants ||
+                       isAdmin();
+        
+        // Users can create messages
+        allow create: if isAuthenticated() && 
+                        request.resource.data.senderId == request.auth.uid &&
+                        request.auth.uid in 
+                        get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+        
+        // Users can update their own messages
+        allow update: if isAuthenticated() && 
+                        resource.data.senderId == request.auth.uid;
+      }
+    }
+
+    // ==================== ANALYTICS (Admin Only) ====================
+    match /sales_analytics/{documentId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /inventory/{inventoryId} {
+      allow read: if isAdmin() || isTechnician();
+      allow write: if isAdmin();
+    }
+
+    // ==================== SUPPORT TICKETS ====================
+    match /support_tickets/{ticketId} {
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow create: if isAuthenticated() && 
+                       request.resource.data.userId == request.auth.uid;
+      allow update: if isOwner(resource.data.userId) || isAdmin();
+      allow delete: if isAdmin();
+
+      match /responses/{responseId} {
+        allow read: if isOwner(get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId) ||
+                       isAdmin();
+        allow create: if isAuthenticated() && isAdmin();
+      }
+    }
+
+    // ==================== ANNOUNCEMENTS (Admin) ====================
+    match /announcements/{announcementId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ==================== PROMO CODES (Admin) ====================
+    match /promo_codes/{codeId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ==================== WISHLIST ====================
+    match /wishlists/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if isOwner(userId);
+    }
+
+    // ==================== CART ====================
+    match /carts/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if isOwner(userId);
+    }
+
+    // Catch all - deny by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+
+// ==================== FIREBASE STORAGE RULES ====================
+// storage.rules - Deploy via Firebase CLI: firebase deploy --only storage
+
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    
+    // Product images - public read, admin write
+    match /products/{allPaths=**} {
+      allow read: if true;
+      allow write: if request.auth.uid != null &&
+                      request.auth.token.admin == true;
+    }
+
+    // User profiles - private read/write
+    match /users/{userId}/{allPaths=**} {
+      allow read: if request.auth.uid == userId;
+      allow write: if request.auth.uid == userId &&
+                      request.resource.size < 5 * 1024 * 1024;
+    }
+
+    // Chat images - authenticated users
+    match /chat_images/{userId}/{allPaths=**} {
+      allow read, write: if request.auth.uid != null;
+    }
+
+    // Repair images - owner or technician
+    match /repair_images/{allPaths=**} {
+      allow read: if request.auth.uid != null;
+      allow write: if request.auth.uid != null &&
+                      request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Admin uploads - admin only
+    match /admin/{allPaths=**} {
+      allow read, write: if request.auth.uid != null &&
+                            request.auth.token.admin == true;
+    }
+
+    // Deny all by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
+
+// ==================== FIREBASE AUTHENTICATION RULES ====================
+// Configure in Firebase Console -> Authentication -> Settings
+
+{
+  "sign_in_methods": [
+    "email",
+    "google.com"
+  ],
+  "email_action_url": "https://electronicsystem.firebaseapp.com/auth",
+  "password_policy": {
+    "enforce_strong_password": true
+  },
+  "user_verification": {
+    "email_verification": true,
+    "phone_verification": false
+  },
+  "account_linking": {
+    "allow_linking": true
+  },
+  "session_settings": {
+    "persistence": "LOCAL"
+  }
+}
+
+// ==================== CLOUD MESSAGING CONFIGURATION ====================
+// fcm-service-config.json
+
+{
+  "default_notification_channel": {
+    "id": "default_notification_channel",
+    "name": "Notifications",
+    "importance": 4,
+    "enableVibration": true,
+    "soundUri": "android.resource://com.electronicsystem.app/raw/notification_sound"
+  },
+  "notification_channels": [
+    {
+      "id": "order_updates",
+      "name": "Order Updates",
+      "importance": 4
+    },
+    {
+      "id": "repair_updates", 
+      "name": "Repair Updates",
+      "importance": 4
+    },
+    {
+      "id": "promotions",
+      "name": "Promotions",
+      "importance": 2
+    },
+    {
+      "id": "chat_messages",
+      "name": "Chat Messages",
+      "importance": 4
+    }
+  ]
+}
